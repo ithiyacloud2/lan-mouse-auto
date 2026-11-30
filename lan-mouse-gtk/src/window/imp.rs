@@ -22,6 +22,10 @@ pub struct Window {
     #[template_child]
     pub port_edit_cancel: TemplateChild<Button>,
     #[template_child]
+    pub discovered_list: TemplateChild<ListBox>,
+    #[template_child]
+    pub discovered_placeholder: TemplateChild<ActionRow>,
+    #[template_child]
     pub client_list: TemplateChild<ListBox>,
     #[template_child]
     pub client_placeholder: TemplateChild<ActionRow>,
@@ -78,6 +82,11 @@ impl Window {
     #[template_callback]
     fn handle_add_client_pressed(&self, _button: &Button) {
         self.obj().request_client_create();
+    }
+
+    #[template_callback]
+    fn handle_scan_peers_pressed(&self, _button: &Button) {
+        self.obj().request_scan_peers();
     }
 
     #[template_callback]

@@ -4,13 +4,14 @@ use crate::{
     config::{Config, ConfigClient},
     connect::LanMouseConnection,
     crypto,
+    discovery::{DiscoveryEvent, LanDiscovery},
     dns::{DnsEvent, DnsResolver},
     emulation::{Emulation, EmulationEvent},
     listen::{LanMouseListener, ListenerCreationError},
 };
 use futures::StreamExt;
 use lan_mouse_ipc::{
-    AsyncFrontendListener, ClientHandle, FrontendEvent, FrontendRequest, IpcError,
+    AsyncFrontendListener, ClientHandle, DiscoveredPeer, FrontendEvent, FrontendRequest, IpcError,
     IpcListenerCreationError, Position, Status,
 };
 use log;
@@ -44,6 +45,10 @@ pub struct Service {
     emulation: Emulation,
     /// dns resolver
     resolver: DnsResolver,
+    /// lan discovery service
+    discovery: LanDiscovery,
+    /// currently discovered lan peers
+    discovered_peers: Vec<DiscoveredPeer>,
     /// frontend listener
     frontend_listener: AsyncFrontendListener,
     /// authorized public key sha256 fingerprints
@@ -105,6 +110,16 @@ impl Service {
         // create dns resolver
         let resolver = DnsResolver::new()?;
 
+        let local_hostname = hostname::get()
+            .ok()
+            .and_then(|h| h.into_string().ok())
+            .unwrap_or_else(|| "lan-mouse".to_string());
+        let discovery = LanDiscovery::new(
+            local_hostname,
+            config.port(),
+            public_key_fingerprint.clone(),
+        );
+
         let port = config.port();
         let service = Self {
             config,
@@ -112,6 +127,8 @@ impl Service {
             emulation,
             frontend_listener,
             resolver,
+            discovery,
+            discovered_peers: Vec::new(),
             authorized_keys,
             public_key_fingerprint,
             client_manager,
@@ -147,6 +164,7 @@ impl Service {
                 event = self.emulation.event() => self.handle_emulation_event(event),
                 event = self.capture.event() => self.handle_capture_event(event),
                 event = self.resolver.event() => self.handle_resolver_event(event),
+                event = self.discovery.event() => self.handle_discovery_event(event),
                 _ = self.config.changed() => self.handle_config_change(),
                 r = signal::ctrl_c() => break r.expect("failed to wait for CTRL+C"),
             }
@@ -159,6 +177,8 @@ impl Service {
         self.emulation.terminate().await;
         log::debug!("terminating dns resolver ...");
         self.resolver.terminate().await;
+        log::debug!("terminating discovery ...");
+        self.discovery.terminate().await;
 
         Ok(())
     }
@@ -218,6 +238,8 @@ impl Service {
                 self.update_leave_hook(handle, leave_hook)
             }
             FrontendRequest::SaveConfiguration => self.save_config(),
+            FrontendRequest::ConnectDiscovered(peer, pos) => self.connect_discovered(peer, pos),
+            FrontendRequest::ScanPeers => self.discovery.scan_now(),
         }
     }
 
@@ -303,6 +325,7 @@ impl Service {
             EmulationEvent::PortChanged(port) => match port {
                 Ok(port) => {
                     self.port = port;
+                    self.discovery.set_port(port);
                     self.notify_frontend(FrontendEvent::PortChanged(port, None));
                 }
                 Err(e) => self
@@ -397,6 +420,9 @@ impl Service {
         ));
         let keys = self.authorized_keys.read().expect("lock").clone();
         self.notify_frontend(FrontendEvent::AuthorizedUpdated(keys));
+        self.notify_frontend(FrontendEvent::DiscoveredPeers(
+            self.discovered_peers.clone(),
+        ));
     }
 
     const ENTER_HANDLE_BEGIN: u64 = u64::MAX / 2 + 1;
@@ -584,6 +610,79 @@ impl Service {
     fn update_leave_hook(&mut self, handle: ClientHandle, leave_hook: Option<String>) {
         self.client_manager.set_leave_hook(handle, leave_hook);
         self.broadcast_client(handle);
+    }
+
+    fn handle_discovery_event(&mut self, event: DiscoveryEvent) {
+        match event {
+            DiscoveryEvent::PeersUpdated(peers) => {
+                let mut config_changed = false;
+                let existing = self.client_manager.get_client_states();
+                for peer in &peers {
+                    for (handle, cfg, _) in &existing {
+                        let hostname_matches = cfg
+                            .hostname
+                            .as_ref()
+                            .is_some_and(|h| h.eq_ignore_ascii_case(&peer.hostname));
+                        if hostname_matches {
+                            let mut changed = false;
+                            if cfg.fix_ips.as_slice() != [peer.ip] {
+                                self.client_manager.set_fix_ips(*handle, vec![peer.ip]);
+                                changed = true;
+                            }
+                            if cfg.port != peer.port {
+                                self.client_manager.set_port(*handle, peer.port);
+                                changed = true;
+                            }
+                            if changed {
+                                self.broadcast_client(*handle);
+                                config_changed = true;
+                            }
+                        }
+                    }
+                }
+                if config_changed {
+                    self.save_config();
+                }
+                self.discovered_peers = peers.clone();
+                self.notify_frontend(FrontendEvent::DiscoveredPeers(peers));
+            }
+        }
+    }
+
+    fn connect_discovered(&mut self, peer: DiscoveredPeer, pos: Position) {
+        self.add_authorized_key(peer.hostname.clone(), peer.fingerprint.clone());
+
+        let existing_handle = self
+            .client_manager
+            .get_client_states()
+            .into_iter()
+            .find(|(_, cfg, _)| {
+                cfg.hostname
+                    .as_ref()
+                    .is_some_and(|h| h.eq_ignore_ascii_case(&peer.hostname))
+                    || cfg.fix_ips.contains(&peer.ip)
+            })
+            .map(|(h, _, _)| h);
+
+        let handle = match existing_handle {
+            Some(h) => h,
+            None => {
+                let h = self.client_manager.add_client();
+                let (c, s) = self.client_manager.get_state(h).unwrap();
+                self.notify_frontend(FrontendEvent::Created(h, c, s));
+                h
+            }
+        };
+
+        self.client_manager
+            .set_hostname(handle, Some(peer.hostname.clone()));
+        self.client_manager.set_fix_ips(handle, vec![peer.ip]);
+        self.client_manager.set_port(handle, peer.port);
+        self.client_manager.set_pos(handle, pos);
+        self.deactivate_client(handle);
+        self.activate_client(handle);
+        self.broadcast_client(handle);
+        self.save_config();
     }
 
     fn broadcast_client(&mut self, handle: ClientHandle) {

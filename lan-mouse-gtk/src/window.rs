@@ -11,8 +11,8 @@ use gtk::{
 };
 
 use lan_mouse_ipc::{
-    ClientConfig, ClientHandle, ClientState, DEFAULT_PORT, FrontendRequest, FrontendRequestWriter,
-    Position,
+    ClientConfig, ClientHandle, ClientState, DEFAULT_PORT, DiscoveredPeer, FrontendRequest,
+    FrontendRequestWriter, Position,
 };
 
 use crate::{
@@ -412,6 +412,69 @@ impl Window {
 
     fn request_client_create(&self) {
         self.request(FrontendRequest::Create);
+    }
+
+    pub(super) fn request_scan_peers(&self) {
+        self.request(FrontendRequest::ScanPeers);
+        self.show_toast("scanning local network...");
+    }
+
+    pub(super) fn set_discovered_peers(&self, peers: Vec<DiscoveredPeer>) {
+        let list = self.imp().discovered_list.get();
+        while let Some(row) = list.row_at_index(0) {
+            list.remove(&row);
+        }
+
+        if peers.is_empty() {
+            let placeholder = self.imp().discovered_placeholder.get();
+            list.set_placeholder(Some(&placeholder));
+            return;
+        }
+
+        list.set_placeholder(None::<&adw::ActionRow>);
+
+        for peer in peers {
+            let row = adw::ActionRow::builder()
+                .title(&peer.hostname)
+                .subtitle(format!("{}:{}", peer.ip, peer.port))
+                .build();
+
+            let peer_left = peer.clone();
+            let left_btn = gtk::Button::with_label("Left");
+            left_btn.set_valign(gtk::Align::Center);
+            left_btn.connect_clicked(clone!(
+                #[weak(rename_to = window)]
+                self,
+                move |_| {
+                    let msg = format!("connected {} on Left", peer_left.hostname);
+                    window.request(FrontendRequest::ConnectDiscovered(
+                        peer_left.clone(),
+                        Position::Left,
+                    ));
+                    window.show_toast(&msg);
+                }
+            ));
+
+            let peer_right = peer.clone();
+            let right_btn = gtk::Button::with_label("Right");
+            right_btn.set_valign(gtk::Align::Center);
+            right_btn.connect_clicked(clone!(
+                #[weak(rename_to = window)]
+                self,
+                move |_| {
+                    let msg = format!("connected {} on Right", peer_right.hostname);
+                    window.request(FrontendRequest::ConnectDiscovered(
+                        peer_right.clone(),
+                        Position::Right,
+                    ));
+                    window.show_toast(&msg);
+                }
+            ));
+
+            row.add_suffix(&left_btn);
+            row.add_suffix(&right_btn);
+            list.append(&row);
+        }
     }
 
     fn open_fingerprint_dialog(&self, fp: Option<String>) {

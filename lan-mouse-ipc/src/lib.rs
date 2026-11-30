@@ -57,6 +57,15 @@ pub enum IpcError {
 }
 
 pub const DEFAULT_PORT: u16 = 4242;
+pub const DEFAULT_DISCOVERY_PORT: u16 = 4243;
+
+#[derive(Debug, Eq, PartialEq, Clone, Serialize, Deserialize)]
+pub struct DiscoveredPeer {
+    pub hostname: String,
+    pub ip: IpAddr,
+    pub port: u16,
+    pub fingerprint: String,
+}
 
 #[derive(Debug, Default, Eq, Hash, PartialEq, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -226,6 +235,8 @@ pub enum FrontendEvent {
     IncomingDisconnected(SocketAddr),
     /// failed connection attempt (approval for fingerprint required)
     ConnectionAttempt { fingerprint: String },
+    /// discovered lan-mouse peers on the local network
+    DiscoveredPeers(Vec<DiscoveredPeer>),
 }
 
 #[derive(Debug, Eq, PartialEq, Clone, Serialize, Deserialize)]
@@ -266,6 +277,10 @@ pub enum FrontendRequest {
     UpdateLeaveHook(u64, Option<String>),
     /// save config file
     SaveConfiguration,
+    /// authorize and connect to a discovered LAN peer
+    ConnectDiscovered(DiscoveredPeer, Position),
+    /// trigger an immediate LAN discovery broadcast
+    ScanPeers,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
