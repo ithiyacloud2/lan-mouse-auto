@@ -4,7 +4,7 @@ use input_emulation::InputEmulationError;
 use lan_mouse::{
     capture_test,
     config::{self, Command, Config, ConfigError},
-    emulation_test,
+    emulation_test, firewall,
     service::{Service, ServiceError},
 };
 use lan_mouse_cli::CliError;
@@ -59,6 +59,9 @@ fn run() -> Result<(), LanMouseError> {
             Command::TestCapture(args) => run_async(capture_test::run(config, args))?,
             Command::Cli(cli_args) => run_async(lan_mouse_cli::run(cli_args))?,
             Command::Daemon => {
+                if std::env::var_os("LAN_MOUSE_FW_CHECKED").is_none() {
+                    firewall::ensure_windows_firewall(config.port());
+                }
                 // if daemon is specified we run the service
                 match run_async(run_service(config)) {
                     Err(LanMouseError::Service(ServiceError::IpcListen(
@@ -69,6 +72,7 @@ fn run() -> Result<(), LanMouseError> {
             }
         },
         None => {
+            firewall::ensure_windows_firewall(config.port());
             //  otherwise start the service as a child process and
             //  run a frontend
             #[cfg(feature = "gtk")]
@@ -130,6 +134,7 @@ fn start_service() -> Result<Child, io::Error> {
     let child = process::Command::new(std::env::current_exe()?)
         .args(std::env::args().skip(1))
         .arg("daemon")
+        .env("LAN_MOUSE_FW_CHECKED", "1")
         .spawn()?;
     Ok(child)
 }

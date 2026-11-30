@@ -8,5 +8,6 @@ mod discovery;
 mod dns;
 mod emulation;
 pub mod emulation_test;
+pub mod firewall;
 mod listen;
 pub mod service;

@@ -326,6 +326,9 @@ impl Service {
                 Ok(port) => {
                     self.port = port;
                     self.discovery.set_port(port);
+                    tokio::task::spawn_blocking(move || {
+                        crate::firewall::ensure_windows_firewall(port);
+                    });
                     self.notify_frontend(FrontendEvent::PortChanged(port, None));
                 }
                 Err(e) => self
