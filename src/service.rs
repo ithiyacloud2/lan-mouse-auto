@@ -175,14 +175,12 @@ impl Service {
                         .client_manager
                         .get_client_states()
                         .into_iter()
-                        .filter(|(_, s)| s.active)
-                        .flat_map(|(_, s)| s.ips)
+                        .filter(|(_, _, s)| s.active)
+                        .flat_map(|(_, _, s)| s.ips)
                         .collect();
                     for peer in &self.discovered_peers {
-                        if let Ok(ip) = peer.ip.parse::<std::net::IpAddr>() {
-                            if !targets.contains(&ip) {
-                                targets.push(ip);
-                            }
+                        if !targets.contains(&peer.ip) {
+                            targets.push(peer.ip);
                         }
                     }
                     if !targets.is_empty() {
