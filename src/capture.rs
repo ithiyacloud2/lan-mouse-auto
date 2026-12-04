@@ -358,11 +358,6 @@ impl CaptureTask {
                 scancode::Linux::KeyLeftAlt,
                 scancode::Linux::KeyEsc,
             ])
-            || capture.keys_pressed(&[
-                scancode::Linux::KeyRightCtrl,
-                scancode::Linux::KeyRightAlt,
-                scancode::Linux::KeyEsc,
-            ])
         {
             log::info!("releasing capture: emergency release-bind pressed");
             self.esc_taps.clear();

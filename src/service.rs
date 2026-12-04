@@ -145,8 +145,8 @@ impl Service {
     }
 
     pub async fn run(&mut self) -> Result<(), ServiceError> {
-        let (clipboard, mut cb_rx) =
-            crate::clipboard::ClipboardSync::start(self.cancellation_token.clone());
+        let cb_cancel = tokio_util::sync::CancellationToken::new();
+        let (clipboard, mut cb_rx) = crate::clipboard::ClipboardSync::start(cb_cancel.clone());
         let active = self.client_manager.active_clients();
         for handle in active.iter() {
             // small hack: `activate_client()` checks, if the client
