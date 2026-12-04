@@ -85,10 +85,12 @@ impl Capture {
             cancellation_token: cancellation_token.clone(),
             captures: Default::default(),
             conn,
+            esc_taps: Vec::new(),
             event_tx,
             request_rx,
             release_bind: Rc::new(RefCell::new(release_bind)),
             state: Default::default(),
+            waiting_for_ack_since: None,
         };
         let task = spawn_local(capture_task.run());
         Self {
@@ -169,10 +171,12 @@ struct CaptureTask {
     cancellation_token: CancellationToken,
     captures: Vec<(CaptureHandle, Position, CaptureType)>,
     conn: LanMouseConnection,
+    esc_taps: Vec<Instant>,
     event_tx: Sender<ICaptureEvent>,
     release_bind: Rc<RefCell<Vec<scancode::Linux>>>,
     request_rx: Receiver<CaptureRequest>,
     state: State,
+    waiting_for_ack_since: Option<Instant>,
 }
 
 impl CaptureTask {
@@ -291,6 +295,7 @@ impl CaptureTask {
                         ProtoEvent::Ack(_) => {
                             log::info!("client {handle} acknowledged the connection!");
                             self.state = State::Sending;
+                            self.waiting_for_ack_since = None;
                         }
                         // client disconnected
                         ProtoEvent::Leave(_) => {
@@ -325,6 +330,14 @@ impl CaptureTask {
                         self.release_bind.borrow_mut().clone_from(&bind);
                     }
                 },
+                _ = tokio::time::sleep(std::time::Duration::from_millis(500)), if self.state == State::WaitingForAck => {
+                    if let Some(since) = self.waiting_for_ack_since {
+                        if since.elapsed() >= std::time::Duration::from_millis(1500) {
+                            log::warn!("releasing capture: peer did not acknowledge within 1.5s");
+                            self.release_capture(capture).await?;
+                        }
+                    }
+                },
                 _ = self.cancellation_token.cancelled() => break,
             }
         }
@@ -339,9 +352,40 @@ impl CaptureTask {
         let (handle, event) = event;
         log::trace!("({handle}): {event:?}");
 
-        if capture.keys_pressed(&self.release_bind.borrow()) {
-            log::info!("releasing capture: release-bind pressed");
+        if capture.keys_pressed(&self.release_bind.borrow())
+            || capture.keys_pressed(&[
+                scancode::Linux::KeyLeftCtrl,
+                scancode::Linux::KeyLeftAlt,
+                scancode::Linux::KeyEsc,
+            ])
+            || capture.keys_pressed(&[
+                scancode::Linux::KeyRightCtrl,
+                scancode::Linux::KeyRightAlt,
+                scancode::Linux::KeyEsc,
+            ])
+        {
+            log::info!("releasing capture: emergency release-bind pressed");
+            self.esc_taps.clear();
             return self.release_capture(capture).await;
+        }
+
+        if let CaptureEvent::Input(input_event::Event::Keyboard(
+            input_event::KeyboardEvent::Key {
+                key: 1, // Linux scancode KEY_ESC = 1
+                state: 1,
+                ..
+            },
+        )) = event
+        {
+            let now = Instant::now();
+            self.esc_taps
+                .retain(|t| now.duration_since(*t) <= std::time::Duration::from_millis(800));
+            self.esc_taps.push(now);
+            if self.esc_taps.len() >= 3 {
+                log::info!("releasing capture: triple-Escape emergency exit");
+                self.esc_taps.clear();
+                return self.release_capture(capture).await;
+            }
         }
 
         if event == CaptureEvent::Begin {
@@ -365,6 +409,7 @@ impl CaptureTask {
         // activated a new client
         if event == CaptureEvent::Begin && Some(handle) != self.active_client {
             self.state = State::WaitingForAck;
+            self.waiting_for_ack_since = Some(Instant::now());
             self.active_client.replace(handle);
             self.event_tx
                 .send(ICaptureEvent::ClientEntered(handle))

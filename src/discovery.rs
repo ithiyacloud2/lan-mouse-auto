@@ -16,6 +16,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 const DISCOVERY_MAGIC: &str = "LAN_MOUSE_DISCOVER_V1";
+const CLIPBOARD_MAGIC: &str = "LAN_MOUSE_CLIPBOARD_V1";
 const BROADCAST_INTERVAL: Duration = Duration::from_secs(3);
 const PEER_TIMEOUT: Duration = Duration::from_secs(12);
 
@@ -27,13 +28,21 @@ struct DiscoveryBeacon {
     fingerprint: String,
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+struct ClipboardPacket {
+    magic: String,
+    text: String,
+}
+
 pub(crate) enum DiscoveryEvent {
     PeersUpdated(Vec<DiscoveredPeer>),
+    ClipboardReceived(String),
 }
 
 enum DiscoveryCommand {
     ScanNow,
     SetPort(u16),
+    SendClipboard { targets: Vec<IpAddr>, text: String },
 }
 
 pub(crate) struct LanDiscovery {
@@ -75,6 +84,12 @@ impl LanDiscovery {
 
     pub(crate) fn set_port(&self, port: u16) {
         let _ = self.command_tx.send(DiscoveryCommand::SetPort(port));
+    }
+
+    pub(crate) fn send_clipboard(&self, targets: Vec<IpAddr>, text: String) {
+        let _ = self
+            .command_tx
+            .send(DiscoveryCommand::SendClipboard { targets, text });
     }
 
     pub(crate) async fn event(&mut self) -> DiscoveryEvent {
@@ -146,6 +161,21 @@ impl DiscoveryTask {
                             self.port = port;
                             self.send_beacon(broadcast_socket.as_ref()).await;
                         }
+                        Some(DiscoveryCommand::SendClipboard { targets, text }) => {
+                            if let Some(sock) = broadcast_socket.as_ref() {
+                                let pkt = ClipboardPacket {
+                                    magic: CLIPBOARD_MAGIC.to_string(),
+                                    text,
+                                };
+                                if let Ok(payload) = serde_json::to_vec(&pkt) {
+                                    for ip in targets {
+                                        let _ = sock
+                                            .send_to(&payload, SocketAddr::new(ip, DEFAULT_DISCOVERY_PORT))
+                                            .await;
+                                    }
+                                }
+                            }
+                        }
                         None => break,
                     }
                 }
@@ -201,6 +231,12 @@ impl DiscoveryTask {
     }
 
     fn handle_datagram(&mut self, data: &[u8], sender: SocketAddr) {
+        if let Ok(cb) = serde_json::from_slice::<ClipboardPacket>(data) {
+            if cb.magic == CLIPBOARD_MAGIC && !cb.text.is_empty() {
+                let _ = self.event_tx.send(DiscoveryEvent::ClipboardReceived(cb.text));
+                return;
+            }
+        }
         let Ok(beacon) = serde_json::from_slice::<DiscoveryBeacon>(data) else {
             return;
         };

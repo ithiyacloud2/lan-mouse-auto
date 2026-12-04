@@ -2,6 +2,7 @@ mod capture;
 pub mod capture_test;
 pub mod client;
 pub mod config;
+pub mod clipboard;
 mod connect;
 mod crypto;
 mod discovery;

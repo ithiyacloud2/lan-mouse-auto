@@ -145,6 +145,8 @@ impl Service {
     }
 
     pub async fn run(&mut self) -> Result<(), ServiceError> {
+        let (clipboard, mut cb_rx) =
+            crate::clipboard::ClipboardSync::start(self.cancellation_token.clone());
         let active = self.client_manager.active_clients();
         for handle in active.iter() {
             // small hack: `activate_client()` checks, if the client
@@ -164,7 +166,29 @@ impl Service {
                 event = self.emulation.event() => self.handle_emulation_event(event),
                 event = self.capture.event() => self.handle_capture_event(event),
                 event = self.resolver.event() => self.handle_resolver_event(event),
-                event = self.discovery.event() => self.handle_discovery_event(event),
+                event = self.discovery.event() => match event {
+                    DiscoveryEvent::ClipboardReceived(text) => clipboard.set_remote_text(text),
+                    other => self.handle_discovery_event(other),
+                },
+                Some(text) = cb_rx.recv() => {
+                    let mut targets: Vec<std::net::IpAddr> = self
+                        .client_manager
+                        .get_client_states()
+                        .into_iter()
+                        .filter(|(_, s)| s.active)
+                        .flat_map(|(_, s)| s.ips)
+                        .collect();
+                    for peer in &self.discovered_peers {
+                        if let Ok(ip) = peer.ip.parse::<std::net::IpAddr>() {
+                            if !targets.contains(&ip) {
+                                targets.push(ip);
+                            }
+                        }
+                    }
+                    if !targets.is_empty() {
+                        self.discovery.send_clipboard(targets, text);
+                    }
+                },
                 _ = self.config.changed() => self.handle_config_change(),
                 r = signal::ctrl_c() => break r.expect("failed to wait for CTRL+C"),
             }
@@ -617,6 +641,7 @@ impl Service {
 
     fn handle_discovery_event(&mut self, event: DiscoveryEvent) {
         match event {
+            DiscoveryEvent::ClipboardReceived(_) => {}
             DiscoveryEvent::PeersUpdated(peers) => {
                 let mut config_changed = false;
                 let existing = self.client_manager.get_client_states();
