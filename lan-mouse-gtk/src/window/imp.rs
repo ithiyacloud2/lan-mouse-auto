@@ -93,7 +93,7 @@ impl Window {
     }
 
     #[template_callback]
-    fn handle_autostart_toggled(&self, _switch: &Switch, state: bool) -> glib::Propagation {
+    fn handle_autostart_toggled(&self, state: bool) -> glib::Propagation {
         if !self.updating_autostart.get() {
             self.obj().request_set_autostart(state);
         }
