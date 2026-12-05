@@ -330,10 +330,17 @@ impl CaptureTask {
                         self.release_bind.borrow_mut().clone_from(&bind);
                     }
                 },
-                _ = tokio::time::sleep(std::time::Duration::from_millis(500)), if self.state == State::WaitingForAck => {
-                    if let Some(since) = self.waiting_for_ack_since {
-                        if since.elapsed() >= std::time::Duration::from_millis(1500) {
-                            log::warn!("releasing capture: peer did not acknowledge within 1.5s");
+                _ = tokio::time::sleep(std::time::Duration::from_millis(500)), if self.active_client.is_some() => {
+                    if self.state == State::WaitingForAck {
+                        if let Some(since) = self.waiting_for_ack_since {
+                            if since.elapsed() >= std::time::Duration::from_millis(1500) {
+                                log::warn!("releasing capture: peer did not acknowledge within 1.5s");
+                                self.release_capture(capture).await?;
+                            }
+                        }
+                    } else if let Some(handle) = self.active_client {
+                        if !self.conn.has_active_conn(handle) {
+                            log::warn!("releasing capture: peer connection lost");
                             self.release_capture(capture).await?;
                         }
                     }
@@ -383,6 +390,12 @@ impl CaptureTask {
             }
         }
 
+        if event == CaptureEvent::ForceRelease {
+            log::warn!("releasing capture: OS hook emergency release");
+            self.esc_taps.clear();
+            return self.release_capture(capture).await;
+        }
+
         if event == CaptureEvent::Begin {
             self.event_tx
                 .send(ICaptureEvent::CaptureBegin(handle))
@@ -415,6 +428,7 @@ impl CaptureTask {
 
         let event = match event {
             CaptureEvent::Begin => ProtoEvent::Enter(opposite_pos),
+            CaptureEvent::ForceRelease => return Ok(()),
             CaptureEvent::Input(e) => match self.state {
                 // connection not acknowledged, repeat `Enter` event
                 State::WaitingForAck => ProtoEvent::Enter(opposite_pos),
@@ -435,6 +449,7 @@ impl CaptureTask {
     }
 
     async fn release_capture(&mut self, capture: &mut InputCapture) -> Result<(), CaptureError> {
+        self.waiting_for_ack_since = None;
         // If we have an active client, notify them we're leaving
         if let Some(handle) = self.active_client.take() {
             // Surface the leave to the service layer so it can fire

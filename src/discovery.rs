@@ -32,6 +32,8 @@ struct DiscoveryBeacon {
 struct ClipboardPacket {
     magic: String,
     text: String,
+    #[serde(default)]
+    fingerprint: String,
 }
 
 pub(crate) enum DiscoveryEvent {
@@ -141,7 +143,7 @@ impl DiscoveryTask {
 
         let mut ticker = interval(BROADCAST_INTERVAL);
         ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
-        let mut buf = [0u8; 2048];
+        let mut buf = vec![0u8; 65535];
 
         self.send_beacon(broadcast_socket.as_ref()).await;
 
@@ -161,11 +163,17 @@ impl DiscoveryTask {
                             self.port = port;
                             self.send_beacon(broadcast_socket.as_ref()).await;
                         }
-                        Some(DiscoveryCommand::SendClipboard { targets, text }) => {
+                        Some(DiscoveryCommand::SendClipboard { mut targets, text }) => {
                             if let Some(sock) = broadcast_socket.as_ref() {
+                                for (peer, _) in self.peers.values() {
+                                    if !targets.contains(&peer.ip) {
+                                        targets.push(peer.ip);
+                                    }
+                                }
                                 let pkt = ClipboardPacket {
                                     magic: CLIPBOARD_MAGIC.to_string(),
                                     text,
+                                    fingerprint: self.fingerprint.clone(),
                                 };
                                 if let Ok(payload) = serde_json::to_vec(&pkt) {
                                     for ip in targets {
@@ -232,7 +240,10 @@ impl DiscoveryTask {
 
     fn handle_datagram(&mut self, data: &[u8], sender: SocketAddr) {
         if let Ok(cb) = serde_json::from_slice::<ClipboardPacket>(data) {
-            if cb.magic == CLIPBOARD_MAGIC && !cb.text.is_empty() {
+            if cb.magic == CLIPBOARD_MAGIC
+                && !cb.text.is_empty()
+                && cb.fingerprint != self.fingerprint
+            {
                 let _ = self.event_tx.send(DiscoveryEvent::ClipboardReceived(cb.text));
                 return;
             }

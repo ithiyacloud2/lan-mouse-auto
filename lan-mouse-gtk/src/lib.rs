@@ -327,6 +327,9 @@ fn build_ui(app: &Application) {
                     FrontendEvent::DiscoveredPeers(peers) => {
                         window.set_discovered_peers(peers);
                     }
+                    FrontendEvent::AutoStart(enabled) => {
+                        window.set_autostart(enabled);
+                    }
                 }
             }
         }

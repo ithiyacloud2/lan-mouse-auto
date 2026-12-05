@@ -16,12 +16,17 @@ impl ClipboardSync {
         let last_text = Arc::new(Mutex::new(String::new()));
         let last_clone = last_text.clone();
 
-        tokio::task::spawn_blocking(move || {
-            let mut cb = match arboard::Clipboard::new() {
-                Ok(c) => c,
-                Err(e) => {
-                    log::warn!("clipboard unavailable: {e}");
+        std::thread::spawn(move || {
+            let mut cb = loop {
+                if cancel.is_cancelled() {
                     return;
+                }
+                match arboard::Clipboard::new() {
+                    Ok(c) => break c,
+                    Err(e) => {
+                        log::warn!("clipboard init failed, retrying: {e}");
+                        std::thread::sleep(Duration::from_secs(1));
+                    }
                 }
             };
 
@@ -32,26 +37,31 @@ impl ClipboardSync {
             }
 
             while !cancel.is_cancelled() {
-                std::thread::sleep(Duration::from_millis(400));
+                std::thread::sleep(Duration::from_millis(350));
                 if cancel.is_cancelled() {
                     break;
                 }
-                if let Ok(text) = cb.get_text() {
-                    if text.is_empty() || text.len() > MAX_CLIPBOARD_BYTES {
-                        continue;
-                    }
-                    let changed = if let Ok(mut guard) = last_clone.lock() {
-                        if *guard != text {
-                            *guard = text.clone();
-                            true
+                match cb.get_text() {
+                    Ok(text) => {
+                        if text.is_empty() || text.len() > MAX_CLIPBOARD_BYTES {
+                            continue;
+                        }
+                        let changed = if let Ok(mut guard) = last_clone.lock() {
+                            if *guard != text {
+                                *guard = text.clone();
+                                true
+                            } else {
+                                false
+                            }
                         } else {
                             false
+                        };
+                        if changed && tx.send(text).is_err() {
+                            break;
                         }
-                    } else {
-                        false
-                    };
-                    if changed && tx.send(text).is_err() {
-                        break;
+                    }
+                    Err(e) => {
+                        log::trace!("clipboard read skipped: {e}");
                     }
                 }
             }
@@ -70,12 +80,19 @@ impl ClipboardSync {
             }
             *guard = text.clone();
         }
-        tokio::task::spawn_blocking(move || {
-            if let Ok(mut cb) = arboard::Clipboard::new() {
-                if let Err(e) = cb.set_text(text) {
-                    log::debug!("failed to set clipboard text: {e}");
+        std::thread::spawn(move || {
+            for attempt in 0..3 {
+                if let Ok(mut cb) = arboard::Clipboard::new() {
+                    if cb.set_text(text.clone()).is_ok() {
+                        log::info!("applied remote clipboard text ({} bytes)", text.len());
+                        return;
+                    }
+                }
+                if attempt < 2 {
+                    std::thread::sleep(Duration::from_millis(40));
                 }
             }
+            log::warn!("failed to set remote clipboard text after 3 attempts");
         });
     }
 }

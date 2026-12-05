@@ -41,6 +41,8 @@ pub enum CaptureEvent {
     Begin,
     /// input event coming from capture handle
     Input(Event),
+    /// emergency / OS-hook forced capture release
+    ForceRelease,
 }
 
 impl Display for CaptureEvent {
@@ -48,6 +50,7 @@ impl Display for CaptureEvent {
         match self {
             CaptureEvent::Begin => write!(f, "begin capture"),
             CaptureEvent::Input(e) => write!(f, "{e}"),
+            CaptureEvent::ForceRelease => write!(f, "force release"),
         }
     }
 }

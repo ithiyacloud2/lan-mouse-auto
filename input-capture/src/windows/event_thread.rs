@@ -17,6 +17,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::core::{PCWSTR, w};
 
+use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DispatchMessageW, EDD_GET_DEVICE_INTERFACE_NAME, GetMessageW,
     HOOKPROC, KBDLLHOOKSTRUCT, LLKHF_EXTENDED, MSG, MSLLHOOKSTRUCT, PostThreadMessageW,
@@ -98,10 +99,6 @@ enum ClientUpdate {
     Destroy(Position),
 }
 
-fn blocking_send_event(pos: Position, event: CaptureEvent) {
-    EVENT_TX.with_borrow_mut(|tx| tx.as_mut().unwrap().blocking_send((pos, event)).unwrap())
-}
-
 fn try_send_event(
     pos: Position,
     event: CaptureEvent,
@@ -122,6 +119,8 @@ thread_local! {
     static PREV_POS: Cell<Option<(i32, i32)>> = const { Cell::new(None) };
     /// displays and generation counter
     static DISPLAYS: RefCell<(Vec<RECT>, i32)> = const { RefCell::new((Vec::new(), 0)) };
+    /// recent Escape keydown timestamps for triple-Esc emergency exit
+    static ESC_TAPS: RefCell<Vec<std::time::Instant>> = const { RefCell::new(Vec::new()) };
 }
 
 fn get_msg() -> Option<MSG> {
@@ -296,10 +295,12 @@ fn check_client_activation(wparam: WPARAM, lparam: LPARAM) -> bool {
     });
     ENTRY_POINT.replace(entry_point);
 
-    /* notify main thread */
+    /* notify main thread (never block WH_MOUSE_LL hook!) */
     log::debug!("ENTERED @ {prev_pos:?} -> {curr_pos:?}");
     let active = ACTIVE_CLIENT.get().expect("active client");
-    blocking_send_event(active, CaptureEvent::Begin);
+    if let Err(TrySendError::Closed(_)) = try_send_event(active, CaptureEvent::Begin) {
+        ACTIVE_CLIENT.take();
+    }
 
     ret
 }
@@ -322,8 +323,11 @@ unsafe extern "system" fn mouse_proc(ncode: i32, wparam: WPARAM, lparam: LPARAM)
         return LRESULT(1);
     };
 
-    /* notify mainthread (drop events if sending too fast) */
+    /* notify mainthread (drop events if sending too fast; release if tokio died) */
     if let Err(e) = try_send_event(pos, CaptureEvent::Input(Event::Pointer(pointer_event))) {
+        if matches!(e, TrySendError::Closed(_)) {
+            ACTIVE_CLIENT.take();
+        }
         log::warn!("e: {e}");
     }
 
@@ -337,12 +341,42 @@ unsafe extern "system" fn kybrd_proc(ncode: i32, wparam: WPARAM, lparam: LPARAM)
         return CallNextHookEx(None, ncode, wparam, lparam);
     };
 
+    // Hardware-level emergency exit directly inside WH_KEYBOARD_LL:
+    // Ctrl+Alt+Esc OR triple-tap Escape within 1000ms immediately frees
+    // the local mouse & keyboard even if the network/tokio thread is frozen.
+    let kb: KBDLLHOOKSTRUCT = unsafe { *(lparam.0 as *const KBDLLHOOKSTRUCT) };
+    let is_keydown = wparam.0 == WM_KEYDOWN as usize || wparam.0 == WM_SYSKEYDOWN as usize;
+    if is_keydown && kb.vkCode == 0x1B {
+        let ctrl_down = unsafe { GetAsyncKeyState(0x11) } < 0;
+        let alt_down = unsafe { GetAsyncKeyState(0x12) } < 0;
+        let triple_esc = ESC_TAPS.with_borrow_mut(|taps| {
+            let now = std::time::Instant::now();
+            taps.retain(|t| now.duration_since(*t) <= std::time::Duration::from_millis(1000));
+            taps.push(now);
+            if taps.len() >= 3 {
+                taps.clear();
+                true
+            } else {
+                false
+            }
+        });
+        if (ctrl_down && alt_down) || triple_esc {
+            log::warn!("Windows hook emergency release triggered!");
+            ACTIVE_CLIENT.take();
+            let _ = try_send_event(client, CaptureEvent::ForceRelease);
+            return CallNextHookEx(None, ncode, wparam, lparam);
+        }
+    }
+
     /* convert to key event */
     let Some(key_event) = to_key_event(wparam, lparam) else {
         return LRESULT(1);
     };
 
     if let Err(e) = try_send_event(client, CaptureEvent::Input(Event::Keyboard(key_event))) {
+        if matches!(e, TrySendError::Closed(_)) {
+            ACTIVE_CLIENT.take();
+        }
         log::warn!("e: {e}");
     }
 

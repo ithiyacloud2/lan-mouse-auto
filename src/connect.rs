@@ -120,6 +120,10 @@ impl LanMouseConnection {
         self.recv_rx.recv().await.expect("channel closed")
     }
 
+    pub(crate) fn has_active_conn(&self, handle: ClientHandle) -> bool {
+        self.client_manager.active_addr(handle).is_some() && self.client_manager.alive(handle)
+    }
+
     pub(crate) async fn send(
         &self,
         event: ProtoEvent,
@@ -136,12 +140,10 @@ impl LanMouseConnection {
                 if !self.client_manager.alive(handle) {
                     return Err(LanMouseConnectionError::TargetEmulationDisabled);
                 }
-                match conn.send(buf).await {
-                    Ok(_) => {}
-                    Err(e) => {
-                        log::warn!("client {handle} failed to send: {e}");
-                        disconnect(&self.client_manager, handle, addr, &self.conns).await;
-                    }
+                if let Err(e) = conn.send(buf).await {
+                    log::warn!("client {handle} failed to send: {e}");
+                    disconnect(&self.client_manager, handle, addr, &self.conns).await;
+                    return Err(e.into());
                 }
                 log::trace!("{event} >->->->->- {addr}");
                 return Ok(());

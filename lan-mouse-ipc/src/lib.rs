@@ -237,6 +237,8 @@ pub enum FrontendEvent {
     ConnectionAttempt { fingerprint: String },
     /// discovered lan-mouse peers on the local network
     DiscoveredPeers(Vec<DiscoveredPeer>),
+    /// auto-start on boot enabled state
+    AutoStart(bool),
 }
 
 #[derive(Debug, Eq, PartialEq, Clone, Serialize, Deserialize)]
@@ -281,6 +283,8 @@ pub enum FrontendRequest {
     ConnectDiscovered(DiscoveredPeer, Position),
     /// trigger an immediate LAN discovery broadcast
     ScanPeers,
+    /// enable/disable start automatically on boot
+    SetAutoStart(bool),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]

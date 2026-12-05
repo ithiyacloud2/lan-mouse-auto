@@ -419,6 +419,17 @@ impl Window {
         self.show_toast("scanning local network...");
     }
 
+    pub(super) fn request_set_autostart(&self, enabled: bool) {
+        self.request(FrontendRequest::SetAutoStart(enabled));
+    }
+
+    pub(super) fn set_autostart(&self, enabled: bool) {
+        self.imp().updating_autostart.set(true);
+        self.imp().autostart_switch.set_active(enabled);
+        self.imp().autostart_switch.set_state(enabled);
+        self.imp().updating_autostart.set(false);
+    }
+
     pub(super) fn set_discovered_peers(&self, peers: Vec<DiscoveredPeer>) {
         let list = self.imp().discovered_list.get();
         while let Some(row) = list.row_at_index(0) {

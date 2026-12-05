@@ -1,3 +1,5 @@
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 use env_logger::Env;
 use input_capture::InputCaptureError;
 use input_emulation::InputEmulationError;
@@ -73,6 +75,7 @@ fn run() -> Result<(), LanMouseError> {
         },
         None => {
             firewall::ensure_windows_firewall(config.port());
+            lan_mouse::autostart::ensure_default_enabled();
             //  otherwise start the service as a child process and
             //  run a frontend
             #[cfg(feature = "gtk")]
@@ -131,12 +134,16 @@ where
 }
 
 fn start_service() -> Result<Child, io::Error> {
-    let child = process::Command::new(std::env::current_exe()?)
-        .args(std::env::args().skip(1))
+    let mut cmd = process::Command::new(std::env::current_exe()?);
+    cmd.args(std::env::args().skip(1))
         .arg("daemon")
-        .env("LAN_MOUSE_FW_CHECKED", "1")
-        .spawn()?;
-    Ok(child)
+        .env("LAN_MOUSE_FW_CHECKED", "1");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    cmd.spawn()
 }
 
 async fn run_service(config: Config) -> Result<(), ServiceError> {

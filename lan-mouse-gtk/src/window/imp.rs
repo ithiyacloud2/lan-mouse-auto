@@ -4,7 +4,7 @@ use adw::subclass::prelude::*;
 use adw::{ActionRow, PreferencesGroup, ToastOverlay, prelude::*};
 use glib::subclass::InitializingObject;
 use gtk::glib::clone;
-use gtk::{Button, CompositeTemplate, Entry, Image, Label, ListBox, gdk, gio, glib};
+use gtk::{Button, CompositeTemplate, Entry, Image, Label, ListBox, Switch, gdk, gio, glib};
 
 use lan_mouse_ipc::{DEFAULT_PORT, FrontendRequestWriter};
 
@@ -49,6 +49,9 @@ pub struct Window {
     pub input_capture_button: TemplateChild<Button>,
     #[template_child]
     pub authorized_list: TemplateChild<ListBox>,
+    #[template_child]
+    pub autostart_switch: TemplateChild<Switch>,
+    pub updating_autostart: Cell<bool>,
     pub clients: RefCell<Option<gio::ListStore>>,
     pub authorized: RefCell<Option<gio::ListStore>>,
     pub frontend_request_writer: RefCell<Option<FrontendRequestWriter>>,
@@ -87,6 +90,14 @@ impl Window {
     #[template_callback]
     fn handle_scan_peers_pressed(&self, _button: &Button) {
         self.obj().request_scan_peers();
+    }
+
+    #[template_callback]
+    fn handle_autostart_toggled(&self, _switch: &Switch, state: bool) -> glib::Propagation {
+        if !self.updating_autostart.get() {
+            self.obj().request_set_autostart(state);
+        }
+        glib::Propagation::Proceed
     }
 
     #[template_callback]

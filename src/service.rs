@@ -171,21 +171,31 @@ impl Service {
                     other => self.handle_discovery_event(other),
                 },
                 Some(text) = cb_rx.recv() => {
-                    let mut targets: Vec<std::net::IpAddr> = self
-                        .client_manager
-                        .get_client_states()
-                        .into_iter()
-                        .filter(|(_, _, s)| s.active)
-                        .flat_map(|(_, _, s)| s.ips)
-                        .collect();
+                    let mut targets: Vec<std::net::IpAddr> = Vec::new();
+                    for (_, _, s) in self.client_manager.get_client_states() {
+                        if let Some(addr) = s.active_addr {
+                            if !targets.contains(&addr.ip()) {
+                                targets.push(addr.ip());
+                            }
+                        }
+                        for ip in s.ips {
+                            if !targets.contains(&ip) {
+                                targets.push(ip);
+                            }
+                        }
+                    }
+                    for conn in self.incoming_conn_info.values() {
+                        let ip = conn.addr.ip();
+                        if !targets.contains(&ip) {
+                            targets.push(ip);
+                        }
+                    }
                     for peer in &self.discovered_peers {
                         if !targets.contains(&peer.ip) {
                             targets.push(peer.ip);
                         }
                     }
-                    if !targets.is_empty() {
-                        self.discovery.send_clipboard(targets, text);
-                    }
+                    self.discovery.send_clipboard(targets, text);
                 },
                 _ = self.config.changed() => self.handle_config_change(),
                 r = signal::ctrl_c() => break r.expect("failed to wait for CTRL+C"),
@@ -262,6 +272,14 @@ impl Service {
             FrontendRequest::SaveConfiguration => self.save_config(),
             FrontendRequest::ConnectDiscovered(peer, pos) => self.connect_discovered(peer, pos),
             FrontendRequest::ScanPeers => self.discovery.scan_now(),
+            FrontendRequest::SetAutoStart(enabled) => {
+                if let Err(e) = crate::autostart::set_enabled(enabled) {
+                    self.notify_frontend(FrontendEvent::Error(format!(
+                        "failed to update auto-start: {e}"
+                    )));
+                }
+                self.notify_frontend(FrontendEvent::AutoStart(crate::autostart::is_enabled()));
+            }
         }
     }
 
@@ -448,6 +466,7 @@ impl Service {
         self.notify_frontend(FrontendEvent::DiscoveredPeers(
             self.discovered_peers.clone(),
         ));
+        self.notify_frontend(FrontendEvent::AutoStart(crate::autostart::is_enabled()));
     }
 
     const ENTER_HANDLE_BEGIN: u64 = u64::MAX / 2 + 1;

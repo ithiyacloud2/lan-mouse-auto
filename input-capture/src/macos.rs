@@ -58,6 +58,8 @@ struct InputCaptureState {
     bounds: Bounds,
     /// current state of modifier keys
     modifier_state: XMods,
+    /// recent Escape keydown timestamps for triple-Esc emergency exit
+    esc_taps: Vec<std::time::Instant>,
 }
 
 #[derive(Debug)]
@@ -78,6 +80,7 @@ impl InputCaptureState {
             enter_position: None,
             bounds: Bounds::default(),
             modifier_state: Default::default(),
+            esc_taps: Vec::new(),
         };
         res.update_bounds()?;
         Ok(res)
@@ -455,17 +458,13 @@ fn create_event_tap<'a>(
         let mut res_events = vec![];
 
         if matches!(event_type, CGEventType::TapDisabledByTimeout) {
-            // The kernel disables the tap when our callback runs
-            // longer than ~1s on a single event — typical causes
-            // are heavy load, scheduler contention, or this
-            // process being briefly suspended (e.g. App Nap on a
-            // long idle). It is NOT a fatal condition: Apple's
-            // documented recovery is to call CGEventTapEnable
-            // and resume processing. Re-enable in place and KEEP
-            // existing capture state so the user doesn't see the
-            // cursor pop back to the local screen mid-session.
+            if let Some(pos) = state.current_pos.take() {
+                let _ = CGDisplay::show_cursor(&CGDisplay::main());
+                let _ = notify_tx.try_send(ProducerEvent::Release);
+                let _ = event_tx.try_send((pos, CaptureEvent::ForceRelease));
+            }
             if let Some(&port) = tap_mach_port_cb.get() {
-                log::warn!("CGEventTap disabled by timeout — re-enabling");
+                log::warn!("CGEventTap disabled by timeout — released & re-enabling");
                 unsafe {
                     CGEventTapEnable(port as *mut c_void, true);
                 }
@@ -495,16 +494,35 @@ fn create_event_tap<'a>(
                 let _ = CGDisplay::show_cursor(&CGDisplay::main());
                 state.current_pos = None;
             }
-            notify_tx
-                .blocking_send(ProducerEvent::EventTapDisabled)
-                .unwrap_or_else(|e| {
-                    log::error!("Failed to send notification: {e}");
-                });
+            let _ = notify_tx.try_send(ProducerEvent::EventTapDisabled);
             return CallbackResult::Keep;
         }
 
         // Are we in a client?
         if let Some(current_pos) = state.current_pos {
+            if matches!(event_type, CGEventType::KeyDown)
+                && cg_ev.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE) == 53
+            {
+                let flags = cg_ev.get_flags();
+                let ctrl_alt = flags.contains(
+                    CGEventFlags::CGEventFlagControl | CGEventFlags::CGEventFlagAlternate,
+                );
+                let now = std::time::Instant::now();
+                state
+                    .esc_taps
+                    .retain(|t| now.duration_since(*t) <= std::time::Duration::from_millis(1000));
+                state.esc_taps.push(now);
+                let triple_esc = state.esc_taps.len() >= 3;
+                if ctrl_alt || triple_esc {
+                    log::warn!("macOS CGEventTap emergency release triggered!");
+                    state.esc_taps.clear();
+                    state.current_pos = None;
+                    let _ = CGDisplay::show_cursor(&CGDisplay::main());
+                    let _ = notify_tx.try_send(ProducerEvent::Release);
+                    let _ = event_tx.try_send((current_pos, CaptureEvent::ForceRelease));
+                    return CallbackResult::Keep;
+                }
+            }
             capture_position = Some(current_pos);
             get_events(
                 &event_type,
@@ -534,17 +552,18 @@ fn create_event_tap<'a>(
                     .start_capture(cg_ev, new_pos)
                     .unwrap_or_else(|e| log::warn!("{e}"));
                 res_events.push(CaptureEvent::Begin);
-                notify_tx
-                    .blocking_send(ProducerEvent::Grab(new_pos))
-                    .expect("Failed to send notification");
+                let _ = notify_tx.try_send(ProducerEvent::Grab(new_pos));
             }
         }
 
         if let Some(pos) = capture_position {
             res_events.iter().for_each(|e| {
-                // error must be ignored, since the event channel
-                // may already be closed when the InputCapture instance is dropped.
-                let _ = event_tx.blocking_send((pos, *e));
+                if let Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) =
+                    event_tx.try_send((pos, *e))
+                {
+                    let _ = CGDisplay::show_cursor(&CGDisplay::main());
+                    state.current_pos = None;
+                }
             });
             // Returning Drop should stop the event from being processed
             // but core fundation still returns the event
@@ -671,8 +690,8 @@ impl MacOSInputCapture {
         request_macos_capture_permissions()?;
 
         let state = Arc::new(Mutex::new(InputCaptureState::new()?));
-        let (event_tx, event_rx) = mpsc::channel(32);
-        let (notify_tx, mut notify_rx) = mpsc::channel(32);
+        let (event_tx, event_rx) = mpsc::channel(256);
+        let (notify_tx, mut notify_rx) = mpsc::channel(64);
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
         let (tap_exit_tx, mut tap_exit_rx) = oneshot::channel();
 
